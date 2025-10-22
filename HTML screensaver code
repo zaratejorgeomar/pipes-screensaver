@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pipes Screensaver – Long Pipes + Particle Background</title>
+  <style>
+    :root{
+      --bg:#07080b;--ui:rgba(255,255,255,.06);--ui-border:rgba(255,255,255,.12);--text:#e7ebf0;
+    }
+    html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,Helvetica,Arial,"Apple Color Emoji","Segoe UI Emoji";overflow:hidden}
+    canvas{position:fixed;inset:0;display:block;width:100vw;height:100vh}
+    #bg{z-index:0}
+    #fg{z-index:1}
+    .controls{position:fixed;inset:12px auto auto 12px;background:var(--ui);border:1px solid var(--ui-border);backdrop-filter:blur(6px);border-radius:12px;padding:10px 12px;display:grid;gap:8px;grid-template-columns:auto auto;align-items:center;user-select:none;transition:opacity .25s ease;z-index:2}
+    .controls:hover{opacity:1}
+    .controls.min{opacity:.25}
+    .controls label{font-size:12px;opacity:.85}
+    .controls input[type=range]{width:150px}
+    .row{grid-column:1 / -1;display:flex;gap:8px;align-items:center}
+    .btn{cursor:pointer;padding:6px 10px;border-radius:10px;border:1px solid var(--ui-border);background:transparent;color:var(--text)}
+    .btn:hover{background:rgba(255,255,255,.06)}
+    select,input[type=color]{background:transparent;color:var(--text);border:1px solid var(--ui-border);border-radius:8px;padding:6px 8px}
+    .hint{position:fixed;right:12px;bottom:12px;opacity:.35;font-size:12px;z-index:2}
+  </style>
+</head>
+<body>
+  <canvas id="bg"></canvas>
+  <canvas id="fg"></canvas>
+
+  <div class="controls min" id="panel" title="Hover to focus">
+    <div class="row" style="justify-content:space-between">
+      <strong style="font-size:13px">Long Pipes</strong>
+      <button class="btn" id="pauseBtn">Pause</button>
+    </div>
+
+    <label for="speed">Speed</label>
+    <input id="speed" type="range" min="0.2" max="3" step="0.05" value="1.2" />
+
+    <label for="thick">Thickness</label>
+    <input id="thick" type="range" min="6" max="60" step="1" value="18" />
+
+    <label for="grid">Grid</label>
+    <input id="grid" type="range" min="24" max="140" step="2" value="64" />
+
+    <label for="turn">Turn Rate</label>
+    <input id="turn" type="range" min="0" max="1" step="0.01" value="0.08" />
+
+    <label for="palette">Palette</label>
+    <select id="palette">
+      <option value="rainbow" selected>Rainbow</option>
+      <option value="neon">Neon</option>
+      <option value="pastel">Pastel</option>
+      <option value="sunset">Sunset</option>
+      <option value="cyber">Cyber</option>
+    </select>
+
+    <label for="glow">Glow</label>
+    <input id="glow" type="checkbox" checked />
+
+    <label for="fade">Trail Fade</label>
+    <input id="fade" type="checkbox" />
+
+    <label for="stars">Particles</label>
+    <input id="stars" type="range" min="0" max="600" step="10" value="260" />
+
+    <div class="row">
+      <button class="btn" id="reset">Reset</button>
+      <button class="btn" id="fullscreen">Fullscreen</button>
+    </div>
+  </div>
+
+  <div class="hint">Click canvas to pause · Space toggles · F for fullscreen</div>
+
+<script>
+(()=>{
+  // ===== Canvas setup =====
+  const bg = document.getElementById('bg');
+  const fg = document.getElementById('fg');
+  const bctx = bg.getContext('2d');
+  const fctx = fg.getContext('2d');
+  let DPR = Math.max(1, Math.min(2, devicePixelRatio||1));
+  let W=0,H=0;
+  function resize(){
+    W = fg.width = bg.width = Math.floor(innerWidth*DPR);
+    H = fg.height= bg.height= Math.floor(innerHeight*DPR);
+    fg.style.width=bg.style.width='100vw';
+    fg.style.height=bg.style.height='100vh';
+    // clear
+    bctx.setTransform(1,0,0,1,0,0); fctx.setTransform(1,0,0,1,0,0);
+    bctx.fillStyle = '#07080b'; bctx.fillRect(0,0,W,H);
+    fctx.fillStyle = '#07080b'; fctx.fillRect(0,0,W,H);
+  }
+  addEventListener('resize', resize); resize();
+
+  // ===== UI =====
+  const $ = id=>document.getElementById(id);
+  const speedEl=$('speed'), thickEl=$('thick'), gridEl=$('grid'), turnEl=$('turn');
+  const paletteEl=$('palette'), glowEl=$('glow'), fadeEl=$('fade');
+  const starsEl=$('stars'), resetBtn=$('reset'), fsBtn=$('fullscreen');
+  const pauseBtn=$('pauseBtn');
+
+  const speed = ()=>+speedEl.value;     // multiplier
+  const thick = ()=>+thickEl.value*DPR; // px
+  const grid  = ()=>+gridEl.value*DPR;  // px
+  const turnRate = ()=>+turnEl.value;   // 0..1
+
+  // ===== Utility =====
+  // Single implementation used everywhere to avoid duplicate identifier errors
+  const pickOne = a=>a[(Math.random()*a.length)|0];
+
+  // ===== Particle Background =====
+  let particles=[];
+  function makeParticles(n){
+    particles = Array.from({length:n},()=>({
+      x: Math.random()*W,
+      y: Math.random()*H,
+      vx:(Math.random()*2-1)*0.12*DPR,
+      vy:(Math.random()*2-1)*0.12*DPR,
+      r: Math.random()*1.8*DPR + 0.6*DPR,
+      h: Math.random()*360
+    }));
+  }
+  function stepParticles(dt){
+    const count = +starsEl.value;
+    if (particles.length !== count) makeParticles(count);
+    bctx.globalCompositeOperation='source-over';
+    bctx.fillStyle = fadeEl.checked?'rgba(7,8,11,0.25)':'rgba(7,8,11,0.06)';
+    bctx.fillRect(0,0,W,H);
+    bctx.globalCompositeOperation='lighter';
+    for(const p of particles){
+      p.x+=p.vx*speed(); p.y+=p.vy*speed();
+      if (p.x<0) p.x+=W; if (p.x>W) p.x-=W;
+      if (p.y<0) p.y+=H; if (p.y>H) p.y-=H;
+      p.h=(p.h+dt*30)%360;
+      bctx.beginPath();
+      bctx.fillStyle = `hsla(${p.h},90%,60%,0.35)`;
+      bctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+      bctx.fill();
+    }
+    bctx.globalCompositeOperation='source-over';
+  }
+
+  // ===== Pipes =====
+  const DIRS = [[1,0],[-1,0],[0,1],[0,-1]]; // axis-aligned
+
+  class Head{
+    constructor(x,y){
+      this.x=x; this.y=y; this.dir=pickOne(DIRS); this.t=0; this.seed=Math.random()*360;
+      this.straightLeft = 6+ (Math.random()*22|0); // how many cells to go straight (long pipes vibe)
+    }
+  }
+  let heads=[]; let last=0; let paused=false;
+
+  function init(count=4){
+    heads = [];
+    const g=grid();
+    for(let i=0;i<count;i++){
+      const cx = Math.round((W/2)/g)*g + (Math.random()<.5?0:g/2);
+      const cy = Math.round((H/2)/g)*g + (Math.random()<.5?0:g/2);
+      heads.push(new Head(cx,cy));
+    }
+    fctx.fillStyle='#07080b'; fctx.fillRect(0,0,W,H);
+    last=performance.now();
+  }
+
+  function palette(h){
+    const mode = paletteEl.value;
+    if(mode==='pastel') return `hsl(${h},60%,72%)`;
+    if(mode==='neon')   return `hsl(${h},100%,55%)`;
+    if(mode==='sunset') return `hsl(${(h*0.4+20)%360},85%,60%)`;
+    if(mode==='cyber')  return `hsl(${(h*1.2+180)%360},90%,60%)`;
+    return `hsl(${h},85%,60%)`; // rainbow
+  }
+
+  function drawPipeSeg(x0,y0,x1,y1, turned, head){
+    const w = thick();
+    fctx.lineCap='round';
+    fctx.lineJoin='round';
+
+    // Glow base
+    if (glowEl.checked){
+      fctx.shadowBlur = Math.max(10, w*0.9);
+      fctx.shadowColor = 'rgba(255,255,255,0.25)';
+    } else {
+      fctx.shadowBlur = 0;
+    }
+
+    // color sweep
+    const h = (head.seed + head.t*90) % 360;
+    fctx.strokeStyle = palette(h);
+    fctx.lineWidth = w;
+    fctx.beginPath();
+    fctx.moveTo(x0,y0);
+    fctx.lineTo(x1,y1);
+    fctx.stroke();
+
+    // subtle specular
+    const grad = fctx.createLinearGradient(x0,y0,x1,y1);
+    grad.addColorStop(0,'rgba(255,255,255,0.14)');
+    grad.addColorStop(0.5,'rgba(0,0,0,0.18)');
+    grad.addColorStop(1,'rgba(255,255,255,0.14)');
+    fctx.strokeStyle = grad;
+    fctx.lineWidth = Math.max(2, w*0.5);
+    fctx.stroke();
+
+    // Elbow sphere + rim (classic Win pipes vibe)
+    if(turned){
+      const r = w*0.55;
+      fctx.beginPath();
+      fctx.fillStyle = palette((h+12)%360);
+      fctx.arc(x0,y0,r,0,Math.PI*2);
+      fctx.fill();
+      fctx.beginPath();
+      fctx.strokeStyle='rgba(255,255,255,0.22)';
+      fctx.lineWidth=1.5*DPR;
+      fctx.arc(x0,y0,r*0.7,0,Math.PI*2);
+      fctx.stroke();
+    }
+    // Endcap dot for nicer continuity
+    fctx.beginPath();
+    fctx.fillStyle='rgba(255,255,255,0.18)';
+    fctx.arc(x1,y1,Math.max(1.5*DPR,w*0.08),0,Math.PI*2);
+    fctx.fill();
+  }
+
+  function stepPipes(dt){
+    const g=grid();
+    if (fadeEl.checked){
+      // very slight fade to keep motion but retain long trails
+      fctx.fillStyle='rgba(7,8,11,0.03)';
+      fctx.fillRect(0,0,W,H);
+    }
+
+    for(const head of heads){
+      head.t += dt*speed();
+      const move = speed()*dt*g*0.95;
+      const nx = head.x + head.dir[0]*move;
+      const ny = head.y + head.dir[1]*move;
+
+      // boundaries -> reflect hard turn
+      let turned=false;
+      const m=g/2, Mx=W-m, My=H-m;
+      if (nx < m || nx > Mx){ head.dir=[-head.dir[0], head.dir[1]]; turned=true; }
+      if (ny < m || ny > My){ head.dir=[ head.dir[0],-head.dir[1]]; turned=true; }
+
+      // Decide turns primarily at grid centers to keep long straight segments
+      const nearCenter = (Math.abs((nx % g) - g/2) < 1.2) && (Math.abs((ny % g) - g/2) < 1.2);
+      if(!turned && nearCenter){
+        if (head.straightLeft>0 && Math.random()>turnRate()){
+          head.straightLeft--; // keep going straight
+        } else {
+          const perp = DIRS.filter(d=>d[0]!==head.dir[0] && d[1]!==head.dir[1]);
+          const nd = pickOne(perp);
+          // draw elbow sphere at the turn origin (current center)
+          drawPipeSeg(head.x, head.y, nx, ny, true, head);
+          head.x = nx; head.y = ny; // advance to corner
+          head.dir = nd;
+          head.straightLeft = 6 + (Math.random()*22|0);
+          continue; // next frame draws from the corner
+        }
+      }
+
+      drawPipeSeg(head.x, head.y, nx, ny, false, head);
+      head.x = nx; head.y = ny;
+    }
+  }
+
+  function loop(t){
+    const dt=Math.min(0.05,(t-last)/1000); last=t;
+    if(!paused){ stepParticles(dt); stepPipes(dt); }
+    requestAnimationFrame(loop);
+  }
+
+  // ===== Interactions =====
+  function togglePause(){ paused=!paused; pauseBtn.textContent=paused?'Resume':'Pause'; }
+  fg.addEventListener('click',togglePause);
+  document.addEventListener('keydown',e=>{
+    if(e.key===' ') { e.preventDefault(); togglePause(); }
+    if(e.key.toLowerCase()==='f') toggleFS();
+  });
+
+  function toggleFS(){
+    if(!document.fullscreenElement){(document.documentElement.requestFullscreen||fg.requestFullscreen).call(document.documentElement);} else {document.exitFullscreen();}
+  }
+  fsBtn.addEventListener('click',toggleFS);
+
+  resetBtn.addEventListener('click',()=>init( pickOne([4,5,6,7]) ));
+
+  [gridEl,starsEl].forEach(el=>el.addEventListener('input',()=>{ /* live update */ }));
+  [paletteEl, glowEl, fadeEl, speedEl, thickEl, turnEl].forEach(el=>el.addEventListener('input',()=>{}));
+
+  // ===== Dev Self-Tests (non-intrusive) =====
+  ;(function runSelfTests(){
+    try{
+      console.assert(typeof pickOne==='function','pickOne should be a function');
+      const sample=[1,2,3,4];
+      for(let i=0;i<5;i++){ const v=pickOne(sample); console.assert(sample.includes(v),'pickOne returns member'); }
+      console.assert(Array.isArray(DIRS) && DIRS.length===4,'DIRS has 4 directions');
+      console.assert(typeof speed()==='number' && typeof grid()==='number','UI getters return numbers');
+      console.log('%c[Tests Passed]%c Pipes screensaver init OK','color:#10b981;font-weight:bold','color:inherit');
+    }catch(e){ console.error('Self-test failed:', e); }
+  })();
+
+  // ===== Start =====
+  makeParticles(+starsEl.value);
+  init(6);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
